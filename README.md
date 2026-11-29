@@ -8,15 +8,19 @@ A small HTTP request workbench in the spirit of Burp Repeater. Paste any cURL co
 
 ```bash
 go run ./cmd/curlp             # or: go run cmd/curlp/main.go
-go build -o bin/curlp ./cmd/curlp
-go test ./...
+go build -o bin/curlp ./cmd/curlp/main.go # create a compiled executable file
+```
+
+```bash
+go run ./cmd/curlp             # or: go run cmd/curlp/main.go
+go build -o curlp.exe ./cmd/curlp/main.go # create a compiled executable file
 ```
 
 Flags: `-port 9002` (always bound to 127.0.0.1), `-no-open` (do not open the browser).
 
 ## Use
 
-1. Paste a cURL command into **Add request** in the sidebar (Ctrl+Enter, the *Add & parse* button, or simply paste). It is parsed, added to the list and loaded into the editor.
+1. Paste a cURL command into **Add request** in the sidebar (*Add & parse* button, or simply paste). It is parsed, added to the list and loaded into the editor.
 2. Edit the raw request. The **Target** field decides where it is sent; the `Host` header is sent as written.
 3. **Ctrl+Enter** sends, from anywhere. Press it again and again: every press fires a new request and gets its own entry in the response history (◀ ▶ walk through requests and responses).
 4. **Save** updates the selected request (or creates one). **Copy cURL** turns the current request back into a command.
@@ -37,5 +41,8 @@ web/                  embedded UI (web/static: index.html, style.css, app.js)
 
 - Listens on 127.0.0.1 only; the Host header, the Origin header and a custom `X-Curlp` header are checked, so other web pages cannot make your machine send requests (CSRF / DNS rebinding).
 - The saved list lives in memory only. Requests often contain tokens and cookies, so nothing is written to disk.
-- "Ignore TLS errors" is on by default (like the old Bytar curl parser). Turn it off under **Options** when it matters.
+- "Ignore TLS errors" is on by default. Turn it off under **Options** when it matters.
 - Responses are cut at 10 MB.
+
+## Disclaimer
+This project is intended for educational and ethical security research purposes only. Do not misuse this information against systems without proper authorization. The developer is not responsible for any misuse or illegal activities.
