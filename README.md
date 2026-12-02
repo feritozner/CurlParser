@@ -45,4 +45,9 @@ web/                  embedded UI (web/static: index.html, style.css, app.js)
 - Responses are cut at 10 MB.
 
 ## Disclaimer
-This project is intended for educational and ethical security research purposes only. Do not misuse this information against systems without proper authorization. The developer is not responsible for any misuse or illegal activities.
+
+This tool is intended strictly for educational purposes, debugging, and authorized security testing. Using this software against targets without prior mutual consent is illegal. Users are solely responsible for complying with all applicable local, national, and international laws. The author assumes no liability and is not responsible for any misuse, damage, or unlawful activity caused by this program.
+
+## License
+
+Licensed under the [MIT License](LICENSE).
