@@ -293,6 +293,7 @@ window.addEventListener('DOMContentLoaded', () => {
     $('clearSaved').onclick = async () => { await api('requests?all=1', { method: 'DELETE' }); selId = null; await loadSaved(); };
     $('savedFilter').oninput = renderSaved;
     $('wrapReq').onchange = e => $('editor').classList.toggle('wrap', e.target.checked);
+    $('editor').classList.toggle('wrap', $('wrapReq').checked);
     $('wrapResp').onchange = renderResp;
     $('respTabs').onclick = e => {
         const b = e.target.closest('button'); if (!b) return;
