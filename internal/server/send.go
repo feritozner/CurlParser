@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,8 +17,7 @@ import (
 )
 
 const (
-	maxBody  = 10 << 20  // response bodies are cut at 10 MB
-	hexBytes = 256 << 10 // the hex view receives the first 256 KB
+	maxBody = 10 << 20 // response bodies are cut at 10 MB
 )
 
 type sendOut struct {
@@ -35,13 +35,18 @@ type sendOut struct {
 	Error      string      `json:"error,omitempty"`
 }
 
-// POST /api/send  {target, raw, insecure, follow, timeout}
+// POST /api/send  {target, raw, raw_b64, exact_bytes, insecure, follow, timeout}
 func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 	var in sendIn
 	if !decodeMethod(w, r, http.MethodPost, &in) {
 		return
 	}
-	msg, err := request.Parse(in.Raw)
+	rawReq, err := rawBytesFrom(in.Raw, in.RawB64)
+	if err != nil {
+		badRequest(w, "Invalid base64 request payload")
+		return
+	}
+	msg, err := request.ParseBytes(rawReq)
 	if err != nil {
 		badRequest(w, err.Error())
 		return
@@ -57,19 +62,21 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body := msg.Body
-	if strings.Contains(strings.ToLower(request.HeaderValue(msg.Headers, "Content-Type")), "multipart/") {
-		body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\n", "\r\n") // multipart needs CRLF; textareas only hold \n
+	body := msg.BodyBytes
+	ct := request.HeaderValue(msg.Headers, "Content-Type")
+	if !in.ExactBytes && strings.Contains(strings.ToLower(ct), "multipart/") {
+		body = request.NormalizeMultipartBytes(body, ct)
 	}
 	var rd io.Reader
-	if body != "" {
-		rd = strings.NewReader(body)
+	if len(body) > 0 {
+		rd = bytes.NewReader(body)
 	}
 	req, err := http.NewRequest(msg.Method, u.String(), rd)
 	if err != nil {
 		badRequest(w, err.Error())
 		return
 	}
+	req.ContentLength = int64(len(body))
 	for _, h := range msg.Headers {
 		switch strings.ToLower(h[0]) {
 		case "host":
@@ -100,22 +107,24 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	stText := http.StatusText(resp.StatusCode)
+	if stText == "" {
+		stText = strings.TrimSpace(strings.TrimPrefix(resp.Status, strconv.Itoa(resp.StatusCode)))
+	}
 	out := sendOut{
-		StatusCode: resp.StatusCode, StatusText: http.StatusText(resp.StatusCode), Proto: resp.Proto,
+		StatusCode: resp.StatusCode, StatusText: stText, Proto: resp.Proto,
 		DurationMs: time.Since(start).Milliseconds(), FinalURL: resp.Request.URL.String(),
 	}
 	if len(raw) > maxBody {
 		raw, out.Truncated = raw[:maxBody], true
 	}
 	out.Size = len(raw)
-	out.BodyB64 = base64.StdEncoding.EncodeToString(raw[:min(len(raw), hexBytes)])
-	switch {
-	case bytes.IndexByte(raw[:min(len(raw), 8192)], 0) >= 0:
-		out.Binary = true // NUL bytes: not text, use the Hex view
-	case utf8.Valid(raw):
-		out.Body = string(raw)
-	default:
+	out.BodyB64 = base64.StdEncoding.EncodeToString(raw)
+	if bytes.IndexByte(raw[:min(len(raw), 8192)], 0) >= 0 || !utf8.Valid(raw) {
+		out.Binary = bytes.IndexByte(raw[:min(len(raw), 8192)], 0) >= 0 || !utf8.Valid(raw)
 		out.Body = strings.ToValidUTF8(string(raw), "\uFFFD")
+	} else {
+		out.Body = string(raw)
 	}
 	for k, vs := range resp.Header {
 		for _, v := range vs {

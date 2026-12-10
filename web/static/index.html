@@ -22,6 +22,7 @@
                 <div class="menu-body">
                     <label class="check"><input type="checkbox" id="optTls" checked> Ignore TLS errors</label>
                     <label class="check"><input type="checkbox" id="optRedir"> Follow redirects</label>
+                    <label class="check" title="Do not auto-normalize multipart boundary line endings"><input type="checkbox" id="optExact"> Exact raw bytes</label>
                     <label class="check">Timeout <input type="number" id="optTimeout" class="num" value="30" min="1" max="300"> s</label>
                 </div>
             </details>
@@ -41,7 +42,7 @@
     <aside class="side">
         <div class="add">
             <label for="addIn">Add request</label>
-            <textarea id="addIn" class="mono" spellcheck="false" placeholder="Paste a cURL command (bash, cmd or PowerShell)…"></textarea>
+            <textarea id="addIn" class="mono" spellcheck="false" placeholder="Paste a cURL command (bash, cmd, PowerShell) or raw HTTP…"></textarea>
             <div class="add-row">
                 <button id="addBtn" class="btn primary">Add &amp; parse</button>
                 <span class="hint">Ctrl ↵ or just paste</span>
@@ -54,29 +55,249 @@
 
     <!-- WORKSPACE -->
     <main class="main">
-        <section class="pane">
+        <!-- ==================== REQUEST PANE ==================== -->
+        <section class="pane" id="reqPane">
             <div class="pane-h">
                 <span>Request</span>
-                <div class="tabs"><button id="prettyBody" class="mini" title="Pretty-print the JSON body">Beautify</button><button id="minBody" class="mini" title="Minify the JSON body">Minify</button></div>
-                <label class="check"><input type="checkbox" id="wrapReq" checked> Wrap</label>
+                <div class="tabs" id="reqTabs">
+                    <button data-m="raw" class="active">Raw</button>
+                    <button data-m="hex">Hex Editor</button>
+                </div>
+
+                <div class="tool-group" id="reqRawTools">
+                    <button id="uploadToggleBtn" class="mini accent-hover" title="Attach file upload (multipart/form-data or raw binary)">Upload File</button>
+                    <button id="prettyBody" class="mini" title="Pretty-print JSON / XML body">Beautify</button>
+                    <button id="minBody" class="mini" title="Minify JSON body">Minify</button>
+                    <button id="syncClBtn" class="mini" title="Compute and set exact Content-Length header">Sync CL</button>
+                    <details class="menu inline-menu" id="encMenu">
+                        <summary class="mini" title="Encode / Decode selected text">Codec ▾</summary>
+                        <div class="menu-body compact-menu">
+                            <button type="button" data-codec="url-enc">URL Encode</button>
+                            <button type="button" data-codec="url-dec">URL Decode</button>
+                            <button type="button" data-codec="b64-enc">Base64 Encode</button>
+                            <button type="button" data-codec="b64-dec">Base64 Decode</button>
+                            <button type="button" data-codec="html-enc">HTML Encode</button>
+                            <button type="button" data-codec="html-dec">HTML Decode</button>
+                            <button type="button" data-codec="hex-enc">Hex Encode</button>
+                            <button type="button" data-codec="hex-dec">Hex Decode</button>
+                        </div>
+                    </details>
+                </div>
+
+                <button id="reqFindBtn" class="mini" title="Find / Replace (Ctrl + F)">Find</button>
+                <button id="copyReqBtn" class="mini" title="Copy raw request">Copy</button>
+                <label class="check" id="lnReqWrap"><input type="checkbox" id="lnReq" checked> Lines</label>
+                <label class="check" id="wrapReqWrap"><input type="checkbox" id="wrapReq" checked> Wrap</label>
             </div>
-            <div class="editor wrap" id="editor">
-                <pre id="reqHl" class="layer hl" aria-hidden="true"></pre>
-                <textarea id="reqText" class="layer ta" spellcheck="false" autocomplete="off"></textarea>
+
+            <!-- File Upload Builder Drawer -->
+            <div id="uploadDrawer" class="drawer hidden">
+                <div class="drawer-row">
+                    <b class="drawer-title">File Upload Builder</b>
+                    <select id="upMode" class="sel">
+                        <option value="multipart">multipart/form-data (Full body + file)</option>
+                        <option value="append">Add / Replace part in current multipart</option>
+                        <option value="binary">Raw binary body (PUT / POST)</option>
+                    </select>
+                    <label class="file-pick mini accent-hover">
+                        <input type="file" id="upFileInput" multiple hidden>
+                        Choose File(s)…
+                    </label>
+                    <span id="upFileSummary" class="muted mono">No file chosen (or drag &amp; drop onto Request)</span>
+                    <button id="upCloseBtn" class="mini right" title="Close">×</button>
+                </div>
+                <div class="drawer-row" id="upMetaRow">
+                    <label class="lbl">Field <input id="upField" class="field sm mono" value="file" placeholder="file"></label>
+                    <label class="lbl">Filename <input id="upFilename" class="field sm mono" placeholder="auto from file"></label>
+                    <label class="lbl">Content-Type <input id="upMime" class="field sm mono" placeholder="auto-detect MIME"></label>
+                    <label class="lbl grow">Extra fields <input id="upExtra" class="field sm mono" placeholder="key1=val1&amp;key2=val2 (optional)"></label>
+                    <button id="upApplyBtn" class="btn primary sm-btn">Insert Full Upload</button>
+                </div>
             </div>
+
+            <!-- Raw Editor Find & Replace Bar -->
+            <div id="reqFindBar" class="subbar hidden">
+                <input id="reqFindIn" class="field sm mono" placeholder="Find in request…">
+                <button id="reqFindCase" class="mini toggle" title="Match case">Aa</button>
+                <button id="reqFindRegex" class="mini toggle" title="Regular expression">.*</button>
+                <button id="reqFindPrev" class="mini" title="Previous match (Shift+Enter)">▲</button>
+                <button id="reqFindNext" class="mini" title="Next match (Enter)">▼</button>
+                <span id="reqFindCount" class="mono muted count-lbl">0/0</span>
+                <input id="reqRepIn" class="field sm mono" placeholder="Replace with…">
+                <button id="reqRepOne" class="mini">Replace</button>
+                <button id="reqRepAll" class="mini">All</button>
+                <button id="reqFindClose" class="mini right" title="Close (Esc)">×</button>
+            </div>
+
+            <!-- RAW HTTP TEXT EDITOR -->
+            <div class="editor-wrap" id="rawEditorWrap">
+                <div id="reqGutter" class="gutter mono" aria-hidden="true">1</div>
+                <div class="editor wrap" id="editor">
+                    <pre id="reqHl" class="layer hl" aria-hidden="true"></pre>
+                    <textarea id="reqText" class="layer ta" spellcheck="false" autocomplete="off"></textarea>
+                </div>
+            </div>
+
+            <!-- INTERACTIVE REQUEST HEX EDITOR -->
+            <div id="reqHexWrap" class="hex-suite hidden">
+                <div class="subbar hex-toolbar">
+                    <button id="hexModeBtn" class="mini badge-btn" title="Toggle Overwrite / Insert mode (Insert key)">OVR</button>
+                    <button id="hexUndoBtn" class="mini" title="Undo (Ctrl+Z)" disabled>↶ Undo</button>
+                    <button id="hexRedoBtn" class="mini" title="Redo (Ctrl+Y)" disabled>↷ Redo</button>
+                    <span class="sep"></span>
+                    <button id="hexInsBtn" class="mini" title="Insert byte(s) at cursor">+ Insert</button>
+                    <button id="hexFillBtn" class="mini" title="Fill selected range with hex byte">Fill</button>
+                    <button id="hexZeroBtn" class="mini" title="Zero out selected bytes (0x00)">0x00</button>
+                    <button id="hexDelBtn" class="mini" title="Delete selected byte(s) (Del / Backspace)">Delete</button>
+                    <span class="sep"></span>
+                    <details class="menu inline-menu" id="reqHexCopyMenu">
+                        <summary class="mini">Copy As ▾</summary>
+                        <div class="menu-body compact-menu">
+                            <button type="button" data-hcopy="hex">Hex (41 42 43)</button>
+                            <button type="button" data-hcopy="rawhex">Hex Stream (414243)</button>
+                            <button type="button" data-hcopy="ascii">ASCII / UTF-8 Text</button>
+                            <button type="button" data-hcopy="b64">Base64</button>
+                            <button type="button" data-hcopy="esc">\x Escaped (\x41\x42)</button>
+                            <button type="button" data-hcopy="c">Byte Array (0x41, 0x42)</button>
+                        </div>
+                    </details>
+                    <button id="hexPasteBtn" class="mini" title="Paste hex or text at cursor (Ctrl+V)">Paste</button>
+                </div>
+                <div class="subbar hex-searchbar">
+                    <select id="reqHexSearchMode" class="sel">
+                        <option value="hex">Hex</option>
+                        <option value="ascii">ASCII</option>
+                    </select>
+                    <input id="reqHexSearchIn" class="field sm mono" placeholder="Search e.g. 89 50 4e 47 or filename=">
+                    <button id="reqHexPrev" class="mini" title="Previous match">▲</button>
+                    <button id="reqHexNext" class="mini" title="Next match">▼</button>
+                    <span id="reqHexMatchLbl" class="mono muted count-lbl">0/0</span>
+                    <span class="sep"></span>
+                    <input id="reqHexGotoIn" class="field xs mono" placeholder="Go to 0x…">
+                    <button id="reqHexGotoBtn" class="mini">Go</button>
+                </div>
+                <!-- Inline prompt bar for +Insert / Fill / Paste -->
+                <div id="hexPromptBar" class="subbar hidden">
+                    <span id="hexPromptLbl" class="mono muted">Insert hex:</span>
+                    <input id="hexPromptIn" class="field sm mono" placeholder="e.g. 00 or 89 50 4e 47">
+                    <select id="hexPromptFmt" class="sel">
+                        <option value="hex">Hex bytes</option>
+                        <option value="ascii">Text (UTF-8)</option>
+                    </select>
+                    <button id="hexPromptOk" class="btn primary sm-btn">Apply</button>
+                    <button id="hexPromptCancel" class="mini">Cancel</button>
+                </div>
+                <div class="hex-head mono">
+                    <span class="hr-off">OFFSET</span>
+                    <span class="hr-bytes">
+                        <span class="hb">00</span><span class="hb">01</span><span class="hb">02</span><span class="hb">03</span><span class="hb">04</span><span class="hb">05</span><span class="hb">06</span><span class="hb g8">07</span><span class="hb">08</span><span class="hb">09</span><span class="hb">0A</span><span class="hb">0B</span><span class="hb">0C</span><span class="hb">0D</span><span class="hb">0E</span><span class="hb">0F</span>
+                    </span>
+                    <span class="hr-asc">DECODED TEXT</span>
+                </div>
+                <div id="reqHexViewport" class="hex-vp mono" tabindex="0" aria-label="Request Hex Editor">
+                    <div id="reqHexSpacer" class="hex-spacer"></div>
+                    <div id="reqHexRows" class="hex-rows"></div>
+                </div>
+            </div>
+
+            <!-- Request Status & Data Inspector Footer -->
+            <div id="reqStatus" class="status-bar mono"></div>
         </section>
 
-        <section class="pane">
+        <!-- ==================== RESPONSE PANE ==================== -->
+        <section class="pane" id="respPane">
             <div class="pane-h">
                 <span>Response</span>
                 <div class="nav"><button id="histPrev" class="mini" title="Previous request / response">◀</button><span id="histPos">–</span><button id="histNext" class="mini" title="Next request / response">▶</button></div>
                 <div class="tabs" id="respTabs">
-                    <button data-v="pretty" class="active">Pretty</button><button data-v="raw">Raw</button><button data-v="headers">Headers</button><button data-v="hex">Hex</button>
+                    <button data-v="pretty" class="active">Pretty</button>
+                    <button data-v="raw">Raw</button>
+                    <button data-v="headers">Headers</button>
+                    <button data-v="hex">Hex</button>
+                    <button data-v="render">Render</button>
                 </div>
-                <label class="check"><input type="checkbox" id="wrapResp" checked> Wrap</label>
+                <button id="respFindBtn" class="mini" title="Find in response">Find</button>
+                <button id="copyRespBtn" class="mini" title="Copy response body">Copy</button>
+                <button id="dlRespBtn" class="mini" title="Download response body as file">Download</button>
+                <label class="check" id="wrapRespWrap"><input type="checkbox" id="wrapResp" checked> Wrap</label>
             </div>
+
             <div id="respMeta" class="meta"></div>
+
+            <!-- Response Text Search Bar -->
+            <div id="respFindBar" class="subbar hidden">
+                <input id="respFindIn" class="field sm mono" placeholder="Find in response…">
+                <button id="respFindCase" class="mini toggle" title="Match case">Aa</button>
+                <button id="respFindPrev" class="mini">▲</button>
+                <button id="respFindNext" class="mini">▼</button>
+                <span id="respFindCount" class="mono muted count-lbl">0/0</span>
+                <button id="respFindClose" class="mini right">×</button>
+            </div>
+
+            <!-- PRETTY / RAW / HEADERS VIEW -->
             <pre id="respView" class="resp wrap"></pre>
+
+            <!-- READ-ONLY RESPONSE HEX VIEWER (NO EDIT, FULL COPY / SEARCH / INSPECTOR) -->
+            <div id="respHexWrap" class="hex-suite hidden">
+                <div class="subbar hex-toolbar">
+                    <span class="ro-pill" title="Response Hex view is read-only">READ-ONLY</span>
+                    <select id="respHexScope" class="sel" title="Choose bytes to display">
+                        <option value="body">Body Only</option>
+                        <option value="full">Full HTTP (Headers + Body)</option>
+                    </select>
+                    <button id="respHexSelAll" class="mini" title="Select all bytes (Ctrl+A)">Select All</button>
+                    <span class="sep"></span>
+                    <button class="mini" data-rhcopy="hex" title="Copy selected (or all) as spaced hex (Ctrl+C)">Copy Hex</button>
+                    <button class="mini" data-rhcopy="rawhex" title="Copy selected (or all) as compact hex">Raw Hex</button>
+                    <button class="mini" data-rhcopy="ascii" title="Copy selected (or all) as ASCII/UTF-8 text">Copy Text</button>
+                    <button class="mini" data-rhcopy="b64" title="Copy selected (or all) as Base64">Copy Base64</button>
+                    <button class="mini" data-rhcopy="esc" title="Copy selected (or all) as \x escaped">Copy \x</button>
+                </div>
+                <div class="subbar hex-searchbar">
+                    <select id="respHexSearchMode" class="sel">
+                        <option value="hex">Hex</option>
+                        <option value="ascii">ASCII</option>
+                    </select>
+                    <input id="respHexSearchIn" class="field sm mono" placeholder="Search hex or text…">
+                    <button id="respHexPrev" class="mini">▲</button>
+                    <button id="respHexNext" class="mini">▼</button>
+                    <span id="respHexMatchLbl" class="mono muted count-lbl">0/0</span>
+                    <span class="sep"></span>
+                    <input id="respHexGotoIn" class="field xs mono" placeholder="Go to 0x…">
+                    <button id="respHexGotoBtn" class="mini">Go</button>
+                </div>
+                <div class="hex-head mono">
+                    <span class="hr-off">OFFSET</span>
+                    <span class="hr-bytes">
+                        <span class="hb">00</span><span class="hb">01</span><span class="hb">02</span><span class="hb">03</span><span class="hb">04</span><span class="hb">05</span><span class="hb">06</span><span class="hb g8">07</span><span class="hb">08</span><span class="hb">09</span><span class="hb">0A</span><span class="hb">0B</span><span class="hb">0C</span><span class="hb">0D</span><span class="hb">0E</span><span class="hb">0F</span>
+                    </span>
+                    <span class="hr-asc">DECODED TEXT</span>
+                </div>
+                <div id="respHexViewport" class="hex-vp mono" tabindex="0" aria-label="Response Hex Viewer">
+                    <div id="respHexSpacer" class="hex-spacer"></div>
+                    <div id="respHexRows" class="hex-rows"></div>
+                </div>
+                <div id="respHexStatus" class="status-bar mono"></div>
+            </div>
+
+            <!-- XSS-SAFE SANDBOXED RENDERER -->
+            <div id="respRenderWrap" class="render-suite hidden">
+                <div class="subbar render-toolbar">
+                    <span class="sec-pill" title="Isolated inside &lt;iframe sandbox=&quot;&quot;&gt; (null opaque origin, scripts/forms/popups/navigation disabled) + strict Content-Security-Policy">Sandboxed · Scripts Disabled</span>
+                    <label class="check" title="Allow external images/stylesheets from remote URLs (JavaScript always remains 100% blocked)">
+                        <input type="checkbox" id="renderAllowExt"> Load external CSS/images
+                    </label>
+                    <label class="check" title="Toggle white or dark canvas backdrop">
+                        <input type="checkbox" id="renderLightBg" checked> Light canvas
+                    </label>
+                    <select id="renderWidth" class="sel right" title="Preview viewport width">
+                        <option value="100%">Full width</option>
+                        <option value="768px">Tablet (768px)</option>
+                        <option value="390px">Mobile (390px)</option>
+                    </select>
+                </div>
+                <div id="renderStage" class="render-stage light-canvas"></div>
+            </div>
         </section>
     </main>
 </div>

@@ -2,21 +2,26 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"curlp/internal/curl"
 	"curlp/internal/request"
 )
 
 const maxSaved = 200
+
+var rawHTTPMethodRe = regexp.MustCompile(`^(?i)(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT)\s+\S+`)
 
 // Saved is a request in the sidebar list.
 type Saved struct {
@@ -26,6 +31,7 @@ type Saved struct {
 	Path     string `json:"path"`
 	Domain   string `json:"domain"`
 	Raw      string `json:"raw"`
+	RawB64   string `json:"raw_b64,omitempty"`
 	Insecure bool   `json:"insecure"`
 	Follow   bool   `json:"follow"`
 	Timeout  int    `json:"timeout"`
@@ -34,11 +40,13 @@ type Saved struct {
 
 // sendIn is the editor state sent by the UI (send, save and copy-as-cURL).
 type sendIn struct {
-	Target   string `json:"target"`
-	Raw      string `json:"raw"`
-	Insecure bool   `json:"insecure"`
-	Follow   bool   `json:"follow"`
-	Timeout  int    `json:"timeout"`
+	Target     string `json:"target"`
+	Raw        string `json:"raw"`
+	RawB64     string `json:"raw_b64,omitempty"`
+	ExactBytes bool   `json:"exact_bytes,omitempty"`
+	Insecure   bool   `json:"insecure"`
+	Follow     bool   `json:"follow"`
+	Timeout    int    `json:"timeout"`
 }
 
 // Server holds the in-memory saved list (nothing is written to disk on purpose:
@@ -76,7 +84,7 @@ func badRequest(w http.ResponseWriter, msg string) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	if err := json.NewDecoder(io.LimitReader(r.Body, 20<<20)).Decode(v); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 45<<20)).Decode(v); err != nil {
 		badRequest(w, "Invalid JSON payload")
 		return false
 	}
@@ -90,6 +98,13 @@ func decodeMethod(w http.ResponseWriter, r *http.Request, method string, v any) 
 		return false
 	}
 	return decode(w, r, v)
+}
+
+func rawBytesFrom(raw, rawB64 string) ([]byte, error) {
+	if rawB64 != "" {
+		return base64.StdEncoding.DecodeString(rawB64)
+	}
+	return []byte(raw), nil
 }
 
 // guard blocks DNS rebinding (Host check) and cross-site requests (Origin check + custom header).
@@ -111,9 +126,13 @@ func (s *Server) guard(next http.Handler) http.Handler {
 	})
 }
 
-// normalize derives Method, Path, Domain and Target from the raw request text.
+// normalize derives Method, Path, Domain and Target from the raw request bytes.
 func normalize(sv *Saved) error {
-	msg, err := request.Parse(sv.Raw)
+	rawBytes, err := rawBytesFrom(sv.Raw, sv.RawB64)
+	if err != nil {
+		return err
+	}
+	msg, err := request.ParseBytes(rawBytes)
 	if err != nil {
 		return err
 	}
@@ -122,6 +141,12 @@ func normalize(sv *Saved) error {
 		return err
 	}
 	sv.Method, sv.Path = msg.Method, msg.Path
+	sv.RawB64 = base64.StdEncoding.EncodeToString(rawBytes)
+	if utf8.Valid(rawBytes) {
+		sv.Raw = string(rawBytes)
+	} else {
+		sv.Raw = strings.ToValidUTF8(string(rawBytes), "\uFFFD")
+	}
 	if u, e := url.Parse(full); e == nil {
 		sv.Domain = u.Host
 		sv.Target = u.Scheme + "://" + u.Host
@@ -142,7 +167,7 @@ func (s *Server) add(sv *Saved) {
 
 /* ---------------- handlers ---------------- */
 
-// POST /api/requests/import  {"command": "curl ..."}  -> parses the command and adds it to the list.
+// POST /api/requests/import  {"command": "curl ..."} (or a raw HTTP request) -> parses and adds to the list.
 func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Command string `json:"command"`
@@ -150,12 +175,37 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	if !decodeMethod(w, r, http.MethodPost, &in) {
 		return
 	}
+	trimmed := strings.TrimSpace(in.Command)
+	if rawHTTPMethodRe.MatchString(trimmed) && !strings.HasPrefix(strings.ToLower(trimmed), "curl") {
+		rawBytes := []byte(trimmed)
+		sv := Saved{
+			Raw:      trimmed,
+			RawB64:   base64.StdEncoding.EncodeToString(rawBytes),
+			Insecure: true,
+			Timeout:  30,
+		}
+		if err := normalize(&sv); err != nil {
+			badRequest(w, err.Error())
+			return
+		}
+		s.add(&sv)
+		writeJSON(w, http.StatusOK, map[string]any{"saved": sv, "warnings": []string{}})
+		return
+	}
+
 	res, err := curl.Parse(in.Command)
 	if err != nil {
 		badRequest(w, err.Error())
 		return
 	}
-	sv := Saved{Target: res.Target, Raw: res.Raw, Insecure: res.Insecure, Follow: res.Follow, Timeout: res.Timeout}
+	sv := Saved{
+		Target:   res.Target,
+		Raw:      res.Raw,
+		RawB64:   res.RawB64,
+		Insecure: res.Insecure,
+		Follow:   res.Follow,
+		Timeout:  res.Timeout,
+	}
 	if err := normalize(&sv); err != nil {
 		badRequest(w, err.Error())
 		return
@@ -174,7 +224,12 @@ func (s *Server) handleToCurl(w http.ResponseWriter, r *http.Request) {
 	if !decodeMethod(w, r, http.MethodPost, &in) {
 		return
 	}
-	c, err := request.ToCurl(in.Target, in.Raw, in.Insecure, in.Follow)
+	rawBytes, err := rawBytesFrom(in.Raw, in.RawB64)
+	if err != nil {
+		badRequest(w, "Invalid base64 request data")
+		return
+	}
+	c, err := request.ToCurlBytes(in.Target, rawBytes, in.Insecure, in.Follow)
 	if err != nil {
 		badRequest(w, err.Error())
 		return
