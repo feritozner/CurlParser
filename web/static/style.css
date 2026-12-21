@@ -115,6 +115,8 @@ button, input, textarea, select, summary { font: inherit; color: inherit; }
 .item .tx { min-width: 0; flex: 1; }
 .item .h { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .p { color: var(--dim); font: 11px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .hcnt { font: 600 10.5px var(--mono); color: var(--muted); background: var(--panel2); border: 1px solid var(--line2); border-radius: 999px; padding: 1px 6px; flex-shrink: 0; }
+.item.sel .hcnt { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .item .x { background: none; border: 0; color: var(--dim); cursor: pointer; font-size: 16px; padding: 0 4px; opacity: 0; }
 .item:hover .x { opacity: 1; }
 .item .x:hover { color: var(--crit); }

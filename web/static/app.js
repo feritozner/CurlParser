@@ -114,8 +114,13 @@ function findHeaderEnd(u8) {
 }
 
 /* ================= Global State ================= */
+const UNSAVED_KEY = '__unsaved__';
+const AUTO_IMPORT_RE = /^\s*(?:#[^\n]*\n\s*)*(?:(?:\$|PS\s+[^>]*>|>)\s*)?(?:curl(?:\.exe)?\b|(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT)\s+\S+)/i;
+
 let saved = [], selId = null;
-let hist = [], cur = -1, seq = 0, inflight = 0;
+const sessions = new Map();    // saved.id (or UNSAVED_KEY) -> { hist: [], cur: -1, seq: 0, inflight: 0, draft: {...} }
+let totalInflight = 0;
+let addingCurl = false;
 let reqMode = 'raw';           // 'raw' | 'hex'
 let view = 'pretty';           // 'pretty' | 'raw' | 'headers' | 'hex' | 'render'
 let reqBytes = new Uint8Array(0);
@@ -128,7 +133,7 @@ let respSearchHits = [], respSearchIdx = -1;
 
 /* ================= API & Toast ================= */
 async function api(path, opt = {}) {
-    const r = await fetch('/api/' + path, { ...opt, headers: { 'Content-Type': 'application/json', 'X-Curlp': '1' } });
+    const r = await fetch('/api/' + path, { cache: 'no-store', ...opt, headers: { 'Content-Type': 'application/json', 'X-Curlp': '1' } });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || r.statusText);
     return d;
@@ -853,22 +858,125 @@ class HexWidget {
 
 let reqHex, respHex;
 
-/* ================= Request State Sync (Raw <-> Bytes <-> Hex Editor) ================= */
-function loadRequestBytes(u8, resetHistory = true) {
-    reqBytes = new Uint8Array(u8);
-    reqIsBinary = !isCleanTextBytes(reqBytes);
-    syncTextareaFromBytes();
-    if (reqHex) reqHex.setBytes(reqBytes, { resetHistory, keepCursor: !resetHistory });
-    updateMethodTagFromBytes();
-    updateReqStatus();
+/* ================= Per-Request Session & Draft Management ================= */
+function defaultRequestTemplate() {
+    return {
+        target: 'https://example.com',
+        raw: 'GET / HTTP/1.1\nHost: example.com\nAccept: */*\n\n',
+        insecure: true,
+        follow: false,
+        exact_bytes: false,
+        timeout: 30
+    };
 }
 
-function syncTextareaFromBytes() {
+function makeSessionFromSaved(p) {
+    const src = p || defaultRequestTemplate();
+    const bytes = src.raw_b64 ? b64ToU8(src.raw_b64) : textModeBytesFromTextarea(src.raw || '');
+    return {
+        hist: [],
+        cur: -1,
+        seq: 0,
+        inflight: 0,
+        draft: {
+            target: src.target || '',
+            reqBytes: new Uint8Array(bytes),
+            insecure: src.insecure !== undefined ? !!src.insecure : true,
+            follow: !!src.follow,
+            exact_bytes: !!src.exact_bytes,
+            timeout: src.timeout || 30
+        }
+    };
+}
+
+function activeKey() {
+    return (selId && saved.some(x => x.id === selId)) ? selId : UNSAVED_KEY;
+}
+
+function getSession(key = activeKey()) {
+    if (!sessions.has(key)) {
+        const sv = key !== UNSAVED_KEY ? saved.find(x => x.id === key) : null;
+        sessions.set(key, makeSessionFromSaved(sv));
+    }
+    return sessions.get(key);
+}
+
+function currentSession() {
+    return getSession(activeKey());
+}
+
+function currentEntry() {
+    const s = currentSession();
+    return (s.cur >= 0 && s.cur < s.hist.length) ? s.hist[s.cur] : null;
+}
+
+function saveCurrentDraft(key = activeKey()) {
+    const sess = sessions.get(key);
+    if (!sess) return;
+    sess.draft = {
+        target: $('target').value.trim(),
+        reqBytes: new Uint8Array(reqBytes),
+        insecure: $('optTls').checked,
+        follow: $('optRedir').checked,
+        exact_bytes: $('optExact').checked,
+        timeout: +$('optTimeout').value || 30
+    };
+}
+
+function resetUploadStaging() {
+    pendingUploadFiles = [];
+    if ($('upFileInput')) $('upFileInput').value = '';
+    if ($('upFileSummary')) $('upFileSummary').textContent = 'No file chosen (or drag & drop onto Request)';
+    if ($('upFilename')) $('upFilename').value = '';
+    if ($('upMime')) $('upMime').value = '';
+    if ($('uploadDrawer')) $('uploadDrawer').classList.add('hidden');
+}
+
+function activateSession(key = activeKey()) {
+    const sess = getSession(key);
+    const d = sess.draft;
+    $('target').value = d.target || '';
+    $('optTls').checked = !!d.insecure;
+    $('optRedir').checked = !!d.follow;
+    $('optExact').checked = !!d.exact_bytes;
+    $('optTimeout').value = d.timeout || 30;
+    resetUploadStaging();
+    loadRequestBytes(d.reqBytes, true, true);
+    respSearchHits = [];
+    respSearchIdx = -1;
+    renderResp();
+    updateNav();
+    renderSaved();
+}
+
+/* ================= Request State Sync (Raw <-> Bytes <-> Hex Editor) ================= */
+function loadRequestBytes(u8, resetHistory = true, resetScroll = false) {
+    reqBytes = new Uint8Array(u8);
+    reqIsBinary = !isCleanTextBytes(reqBytes);
+    syncTextareaFromBytes(resetScroll);
+    if (reqHex) {
+        reqHex.setBytes(reqBytes, { resetHistory, keepCursor: !resetHistory });
+        if (resetScroll) reqHex.vp.scrollTop = 0;
+    }
+    updateMethodTagFromBytes();
+    updateReqStatus();
+    saveCurrentDraft();
+    if (!$('reqFindBar').classList.contains('hidden')) runReqTextSearch(false);
+}
+
+function syncTextareaFromBytes(resetScroll = false) {
     const ta = $('reqText');
     if (reqIsBinary) {
         ta.value = bytesToSafeText(reqBytes);
     } else {
         ta.value = utf8DecLoose.decode(reqBytes).replace(/\r\n/g, '\n');
+    }
+    if (resetScroll) {
+        ta.scrollTop = 0;
+        ta.scrollLeft = 0;
+        $('reqHl').scrollTop = 0;
+        $('reqHl').scrollLeft = 0;
+        $('reqGutter').scrollTop = 0;
     }
     renderRawEditorHighlight();
 }
@@ -886,6 +994,7 @@ function onRawTextareaInput() {
     renderRawEditorHighlight();
     updateMethodTagFromBytes();
     updateReqStatus();
+    saveCurrentDraft();
     if (!$('reqFindBar').classList.contains('hidden')) runReqTextSearch(false);
 }
 
@@ -1367,7 +1476,7 @@ function renderSandboxedResponse(r) {
 
 function renderResp() {
     const box = $('respView'), meta = $('respMeta'), hexBox = $('respHexWrap'), renBox = $('respRenderWrap');
-    const e = hist[cur];
+    const e = currentEntry();
 
     const showOnly = which => {
         box.classList.toggle('hidden', which !== 'pre');
@@ -1382,7 +1491,10 @@ function renderResp() {
         showOnly('pre');
         meta.innerHTML = '';
         box.className = 'resp wrap';
+        box.scrollTop = 0;
         box.innerHTML = '<span class="muted">Send a request to see the response. Ctrl + Enter works from anywhere.</span>';
+        $('renderStage').replaceChildren();
+        if (respHex) respHex.setBytes(new Uint8Array(0), { resetHistory: true, keepCursor: false });
         return;
     }
     if (!e.resp) {
@@ -1454,18 +1566,26 @@ function renderResp() {
 }
 
 function updateNav() {
-    $('histPos').textContent = hist.length ? `#${hist[cur].n}  (${cur + 1}/${hist.length})` : '–';
-    $('histPrev').disabled = cur <= 0;
-    $('histNext').disabled = cur >= hist.length - 1;
-    $('inflight').textContent = inflight ? `${inflight}…` : '';
+    const s = currentSession();
+    const e = currentEntry();
+    $('histPos').textContent = e ? `#${e.n}  (${s.cur + 1}/${s.hist.length})` : '–';
+    $('histPrev').disabled = s.cur <= 0;
+    $('histNext').disabled = s.cur >= s.hist.length - 1;
+    $('inflight').textContent = totalInflight ? `${totalInflight}…` : '';
 }
 
 function showEntry(i) {
-    cur = Math.max(0, Math.min(hist.length - 1, i));
-    const e = hist[cur];
+    const s = currentSession();
+    if (!s.hist.length) return;
+    s.cur = Math.max(0, Math.min(s.hist.length - 1, i));
+    const e = s.hist[s.cur];
     if (e) {
         $('target').value = e.target;
-        loadRequestBytes(e.reqBytes, true);
+        $('optTls').checked = !!e.insecure;
+        $('optRedir').checked = !!e.follow;
+        $('optExact').checked = !!e.exact_bytes;
+        $('optTimeout').value = e.timeout || 30;
+        loadRequestBytes(e.reqBytes, true, true);
     }
     renderResp(); updateNav();
 }
@@ -1484,63 +1604,116 @@ function options() {
 }
 
 function send() {
+    const ownerKey = activeKey();
+    const sess = getSession(ownerKey);
+    saveCurrentDraft(ownerKey);
     const body = options();
-    const entry = { n: ++seq, reqBytes: new Uint8Array(reqBytes), target: body.target, resp: null };
-    hist.push(entry);
-    if (hist.length > 100) hist.shift();
-    cur = hist.length - 1; inflight++;
+    const entry = {
+        n: ++sess.seq,
+        reqBytes: new Uint8Array(reqBytes),
+        target: body.target,
+        insecure: body.insecure,
+        follow: body.follow,
+        exact_bytes: body.exact_bytes,
+        timeout: body.timeout,
+        resp: null
+    };
+    sess.hist.push(entry);
+    if (sess.hist.length > 100) sess.hist.shift();
+    sess.cur = sess.hist.length - 1;
+    sess.inflight++;
+    totalInflight++;
     if (reqHex) reqHex.baseline = new Uint8Array(reqBytes);
-    renderResp(); updateNav();
+    renderResp(); updateNav(); renderSaved();
     post('send', body)
         .then(r => { entry.resp = r; })
         .catch(e => { entry.resp = { error: e.message }; })
         .finally(() => {
-            inflight--;
-            if (hist[cur] === entry) renderResp();
+            totalInflight = Math.max(0, totalInflight - 1);
+            sess.inflight = Math.max(0, sess.inflight - 1);
+            if (!sessions.has(ownerKey)) {
+                updateNav();
+                return;
+            }
+            if (activeKey() === ownerKey && sess.hist[sess.cur] === entry) renderResp();
             updateNav();
+            renderSaved();
         });
 }
 
-function applyRequest(p) {
-    $('target').value = p.target || '';
-    $('optTls').checked = !!p.insecure;
-    $('optRedir').checked = !!p.follow;
-    $('optTimeout').value = p.timeout || 30;
-    const bytes = p.raw_b64 ? b64ToU8(p.raw_b64) : textModeBytesFromTextarea(p.raw || '');
-    loadRequestBytes(bytes, true);
-}
-
-async function addCurl() {
-    const cmd = $('addIn').value.trim();
+async function addCurl(explicitCmd) {
+    if (addingCurl) return;
+    const rawInput = typeof explicitCmd === 'string' ? explicitCmd : $('addIn').value;
+    const cmd = rawInput.trim();
     if (!cmd) return;
+    addingCurl = true;
+    $('addBtn').disabled = true;
     try {
+        saveCurrentDraft();
         const r = await post('requests/import', { command: cmd });
+        sessions.set(r.saved.id, makeSessionFromSaved(r.saved));
+        await loadSaved(true);
         selId = r.saved.id;
-        await loadSaved();
-        applyRequest(r.saved);
+        activateSession(selId);
         $('addIn').value = '';
         toast(r.warnings.length ? r.warnings.join(' · ') : 'Request added. Press Ctrl + Enter to send.');
         if (reqMode === 'raw') $('reqText').focus(); else reqHex.vp.focus();
-    } catch (e) { toast(e.message, true); }
+    } catch (e) {
+        $('addIn').focus();
+        $('addIn').select();
+        toast(e.message, true);
+    } finally {
+        addingCurl = false;
+        $('addBtn').disabled = false;
+    }
 }
 
-async function loadSaved() { try { saved = await api('requests'); } catch { saved = []; } renderSaved(); }
+async function loadSaved(skipRender = false) {
+    try { saved = await api('requests'); }
+    catch { saved = []; }
+    const validIds = new Set(saved.map(s => s.id));
+    for (const k of sessions.keys()) {
+        if (k !== UNSAVED_KEY && !validIds.has(k)) {
+            sessions.delete(k);
+        }
+    }
+    if (!skipRender) renderSaved();
+}
 
 function renderSaved() {
     const q = $('savedFilter').value.trim().toLowerCase();
     $('savedCount').textContent = saved.length;
     const list = saved.filter(s => (s.method + ' ' + s.domain + ' ' + s.path).toLowerCase().includes(q));
-    $('savedList').innerHTML = list.map(s => `<div class="item${s.id === selId ? ' sel' : ''}" data-id="${esc(s.id)}"><span class="mth m-${esc(s.method)}">${esc(s.method)}</span>` +
-        `<div class="tx"><div class="h">${esc(s.domain)}</div><div class="p" title="${esc(s.path)}">${esc(s.path)}</div></div><button class="x" data-del="${esc(s.id)}" title="Delete">×</button></div>`).join('') ||
+    $('savedList').innerHTML = list.map(s => {
+        const cnt = sessions.get(s.id)?.hist.length || 0;
+        const badge = cnt ? `<span class="hcnt" title="${cnt} response(s) in history">${cnt}</span>` : '';
+        return `<div class="item${s.id === selId ? ' sel' : ''}" data-id="${esc(s.id)}"><span class="mth m-${esc(s.method)}">${esc(s.method)}</span>` +
+            `<div class="tx"><div class="h">${esc(s.domain)}</div><div class="p" title="${esc(s.path)}">${esc(s.path)}</div></div>${badge}<button class="x" data-del="${esc(s.id)}" title="Delete">×</button></div>`;
+    }).join('') ||
         `<div class="empty">${saved.length ? 'No matches' : 'Paste a cURL command above to add your first request.'}</div>`;
 }
 
 async function save() {
     try {
+        saveCurrentDraft();
+        const isExisting = selId && saved.some(x => x.id === selId);
         let s;
-        if (selId && saved.some(x => x.id === selId)) s = await api('requests?id=' + encodeURIComponent(selId), { method: 'PUT', body: JSON.stringify(options()) });
-        else s = await post('requests', options());
-        selId = s.id; await loadSaved(); toast('Saved');
+        if (isExisting) {
+            s = await api('requests?id=' + encodeURIComponent(selId), { method: 'PUT', body: JSON.stringify(options()) });
+        } else {
+            s = await post('requests', options());
+            const unsavedSess = sessions.get(UNSAVED_KEY);
+            if (unsavedSess) {
+                sessions.set(s.id, unsavedSess);
+                sessions.delete(UNSAVED_KEY);
+            } else {
+                sessions.set(s.id, makeSessionFromSaved(s));
+            }
+        }
+        selId = s.id;
+        await loadSaved();
+        saveCurrentDraft(selId);
+        toast('Saved');
     } catch (e) { toast(e.message, true); }
 }
 
@@ -1554,7 +1727,9 @@ window.addEventListener('DOMContentLoaded', () => {
         onEdit: bytes => {
             reqBytes = new Uint8Array(bytes);
             reqIsBinary = !isCleanTextBytes(reqBytes);
+            syncTextareaFromBytes(false);
             updateMethodTagFromBytes();
+            saveCurrentDraft();
         },
         onStatus: updateReqStatus
     });
@@ -1762,15 +1937,26 @@ window.addEventListener('DOMContentLoaded', () => {
     $('reqHexGotoIn').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('reqHexGotoBtn').click(); } };
 
     // Sidebar & Topbar Actions
-    $('addIn').addEventListener('paste', () => setTimeout(() => {
-        if (/^\s*((\$\s*)?curl(\.exe)?|(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+\S+)/i.test($('addIn').value)) addCurl();
-    }, 0));
-    $('addBtn').onclick = addCurl;
+    $('target').addEventListener('input', () => saveCurrentDraft());
+    $('optTls').addEventListener('change', () => saveCurrentDraft());
+    $('optRedir').addEventListener('change', () => saveCurrentDraft());
+    $('optExact').addEventListener('change', () => saveCurrentDraft());
+    $('optTimeout').addEventListener('change', () => saveCurrentDraft());
+
+    $('addIn').addEventListener('paste', e => {
+        const clip = e.clipboardData?.getData('text') || '';
+        if (AUTO_IMPORT_RE.test(clip)) {
+            e.preventDefault();
+            $('addIn').value = clip;
+            addCurl(clip);
+        }
+    });
+    $('addBtn').onclick = () => addCurl();
     $('sendBtn').onclick = send;
     $('saveBtn').onclick = save;
     $('themeBtn').onclick = () => setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
-    $('histPrev').onclick = () => showEntry(cur - 1);
-    $('histNext').onclick = () => showEntry(cur + 1);
+    $('histPrev').onclick = () => showEntry(currentSession().cur - 1);
+    $('histNext').onclick = () => showEntry(currentSession().cur + 1);
     $('copyBtn').onclick = async () => {
         try { const r = await post('tocurl', options()); await navigator.clipboard.writeText(r.command); toast('Copied as cURL'); }
         catch (e) { toast(e.message, true); }
@@ -1779,15 +1965,45 @@ window.addEventListener('DOMContentLoaded', () => {
     $('savedList').onclick = async e => {
         const del = e.target.closest('[data-del]');
         if (del) {
-            await api('requests?id=' + encodeURIComponent(del.dataset.del), { method: 'DELETE' });
-            if (selId === del.dataset.del) selId = null;
-            await loadSaved(); return;
+            const delId = del.dataset.del;
+            const delIdx = saved.findIndex(x => x.id === delId);
+            const wasSelected = selId === delId;
+            if (!wasSelected) saveCurrentDraft();
+            await api('requests?id=' + encodeURIComponent(delId), { method: 'DELETE' });
+            sessions.delete(delId);
+            await loadSaved(true);
+            if (wasSelected) {
+                if (saved.length > 0) {
+                    const nextIdx = Math.max(0, Math.min(delIdx, saved.length - 1));
+                    selId = saved[nextIdx].id;
+                    activateSession(selId);
+                } else {
+                    selId = null;
+                    sessions.delete(UNSAVED_KEY);
+                    activateSession(UNSAVED_KEY);
+                }
+            } else {
+                renderSaved();
+                updateNav();
+            }
+            return;
         }
         const it = e.target.closest('.item');
         const s = it && saved.find(x => x.id === it.dataset.id);
-        if (s) { selId = s.id; applyRequest(s); renderSaved(); }
+        if (s) {
+            if (selId === s.id) return;
+            saveCurrentDraft();
+            selId = s.id;
+            activateSession(selId);
+        }
     };
-    $('clearSaved').onclick = async () => { await api('requests?all=1', { method: 'DELETE' }); selId = null; await loadSaved(); };
+    $('clearSaved').onclick = async () => {
+        await api('requests?all=1', { method: 'DELETE' });
+        sessions.clear();
+        selId = null;
+        await loadSaved(true);
+        activateSession(UNSAVED_KEY);
+    };
     $('savedFilter').oninput = renderSaved;
 
     // Response Controls, Read-Only Hex Viewer & Sandboxed Renderer
@@ -1799,7 +2015,7 @@ window.addEventListener('DOMContentLoaded', () => {
         renderResp();
     };
     $('copyRespBtn').onclick = async () => {
-        const r = hist[cur]?.resp;
+        const r = currentEntry()?.resp;
         if (!r || r.error) { toast('No response to copy', true); return; }
         if (view === 'hex') {
             const slice = respHex.selectedOrAllBytes();
@@ -1814,7 +2030,8 @@ window.addEventListener('DOMContentLoaded', () => {
         }
     };
     $('dlRespBtn').onclick = () => {
-        const r = hist[cur]?.resp;
+        const entry = currentEntry();
+        const r = entry?.resp;
         if (!r || r.error) { toast('No response to download', true); return; }
         const bytes = getRespBytes(r);
         const ct = (getRespContentType(r).split(';')[0] || 'application/octet-stream').trim();
@@ -1822,7 +2039,7 @@ window.addEventListener('DOMContentLoaded', () => {
         const url = URL.createObjectURL(new Blob([bytes], { type: ct }));
         const a = document.createElement('a');
         a.href = url;
-        a.download = `response-${hist[cur].n}.${ext}`;
+        a.download = `response-${entry.n}.${ext}`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
@@ -1872,8 +2089,8 @@ window.addEventListener('DOMContentLoaded', () => {
     $('respHexGotoIn').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('respHexGotoBtn').click(); } };
 
     // Sandboxed Renderer Controls
-    $('renderAllowExt').onchange = () => { if (view === 'render' && hist[cur]?.resp) renderSandboxedResponse(hist[cur].resp); };
-    $('renderLightBg').onchange = () => { if (view === 'render' && hist[cur]?.resp) renderSandboxedResponse(hist[cur].resp); };
+    $('renderAllowExt').onchange = () => { const r = currentEntry()?.resp; if (view === 'render' && r) renderSandboxedResponse(r); };
+    $('renderLightBg').onchange = () => { const r = currentEntry()?.resp; if (view === 'render' && r) renderSandboxedResponse(r); };
     $('renderWidth').onchange = () => {
         const f = $('renderStage').querySelector('iframe');
         if (f) f.style.width = $('renderWidth').value;
@@ -1886,6 +2103,13 @@ window.addEventListener('DOMContentLoaded', () => {
         });
     });
 
-    applyRequest({ target: 'https://example.com', raw: 'GET / HTTP/1.1\nHost: example.com\nAccept: */*\n\n', insecure: true, follow: false, timeout: 30 });
-    renderResp(); updateNav(); loadSaved();
+    activateSession(UNSAVED_KEY);
+    loadSaved(true).then(() => {
+        if (saved.length > 0 && !selId) {
+            selId = saved[0].id;
+            activateSession(selId);
+        } else {
+            renderSaved();
+        }
+    });
 });

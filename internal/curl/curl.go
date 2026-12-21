@@ -49,10 +49,11 @@ const (
 )
 
 var (
-	reCmd   = regexp.MustCompile(`\^\r?\n|\^"`)
-	reCmdNL = regexp.MustCompile(`\^\r?\n`)
-	reCaret = regexp.MustCompile(`\^(.)`)
-	reBTNL  = regexp.MustCompile("`\\r?\\n")
+	reCmd        = regexp.MustCompile(`\^\r?\n|\^"`)
+	reCmdNL      = regexp.MustCompile(`\^\r?\n`)
+	reCaret      = regexp.MustCompile(`\^(.)`)
+	reBTNL       = regexp.MustCompile("`\\r?\\n")
+	rePromptLine = regexp.MustCompile(`^(?:PS\s+[^>]+>\s*|\$\s+|>\s+)`)
 )
 
 func set(v ...string) map[string]bool {
@@ -65,13 +66,18 @@ func set(v ...string) map[string]bool {
 
 // Options that consume a value and change the request.
 var withArg = set("-X", "--request", "-H", "--header", "-d", "--data", "--data-raw", "--data-binary", "--data-ascii",
-	"--data-urlencode", "--json", "-F", "--form", "--form-string", "-T", "--upload-file", "-u", "--user", "-b", "--cookie",
+	"--data-urlencode", "--url-query", "--json", "-F", "--form", "--form-string", "-T", "--upload-file", "-u", "--user", "-b", "--cookie",
 	"-A", "--user-agent", "-e", "--referer", "--url", "-m", "--max-time", "--oauth2-bearer")
 
 // Options that consume a value but are irrelevant for replaying a request.
 var skipArg = set("-o", "--output", "-w", "--write-out", "-x", "--proxy", "--max-redirs", "--connect-timeout",
 	"--cacert", "--cert", "-E", "--key", "--resolve", "--retry", "-K", "--config", "--proto", "--interface", "-c", "--cookie-jar",
-	"-D", "--dump-header", "--limit-rate", "--proxy-user", "-U", "--connect-to", "--dns-servers", "--cert-type", "--keepalive-time")
+	"-D", "--dump-header", "--limit-rate", "--proxy-user", "-U", "--connect-to", "--dns-servers", "--cert-type", "--keepalive-time",
+	"--ciphers", "--tls-max", "--curves", "--pinnedpubkey", "--key-type", "--pass", "--engine", "--crlfile", "--issuercert",
+	"--capath", "--proxy-cacert", "--proxy-cert", "--proxy-key", "--noproxy", "--doh-url", "--unix-socket", "--abstract-unix-socket",
+	"--local-port", "--retry-delay", "--retry-max-time", "--speed-time", "-y", "--speed-limit", "-Y", "--expect100-timeout",
+	"--happy-eyeballs-timeout-ms", "-r", "--range", "-z", "--time-cond", "-Q", "--quote", "--aws-sigv4", "--etag-compare", "--etag-save",
+	"--dns-interface", "--dns-ipv4-addr", "--dns-ipv6-addr", "--oauth2-token", "--login-options", "--sasl-authzid")
 
 // Ignored options worth reporting, because the replay will differ from the real command.
 var warnIgnored = set("-x", "--proxy", "--cacert", "--cert", "-E", "--key", "--resolve", "--connect-to", "-K", "--config")
@@ -234,7 +240,15 @@ func tokenize(src string, mode int) [][]byte {
 		case c == '"':
 			i++
 			has = true
-			for i < len(src) && src[i] != '"' {
+			for i < len(src) {
+				if src[i] == '"' {
+					if (mode == shCmd || mode == shPowerShell) && i+1 < len(src) && src[i+1] == '"' {
+						cur.WriteByte('"')
+						i += 2
+						continue
+					}
+					break
+				}
 				if mode != shPowerShell {
 					if next := skipNL(src, i); next != i {
 						i = next
@@ -296,8 +310,8 @@ func tokenize(src string, mode int) [][]byte {
 
 func detectShell(s string) int {
 	switch {
-	case reCmd.MatchString(s):
-		return shCmd // Windows cmd "Copy as cURL": ^ line breaks and ^" escapes
+	case reCmd.MatchString(s) || strings.Contains(s, `"{""`) || strings.Contains(s, `""}"`):
+		return shCmd // Windows cmd "Copy as cURL": ^ line breaks, ^" and "" escapes
 	case reBTNL.MatchString(s) || strings.HasPrefix(strings.ToLower(s), "curl.exe"):
 		return shPowerShell // backtick line breaks / curl.exe
 	}
@@ -401,6 +415,7 @@ type formEntry struct {
 type opts struct {
 	method                          string
 	urls                            []string
+	urlQueries                      [][]byte
 	headers                         [][2]string
 	data                            [][]byte
 	form                            []formEntry
@@ -500,6 +515,8 @@ func (o *opts) apply(f string, vb []byte) {
 		o.data = append(o.data, vb)
 	case "--data-urlencode":
 		o.data = append(o.data, o.urlencArg(vb))
+	case "--url-query":
+		o.urlQueries = append(o.urlQueries, o.urlencArg(vb))
 	case "--json":
 		if len(vb) > 1 && vb[0] == '@' {
 			filePath := unquoteVal(string(vb[1:]))
@@ -561,10 +578,23 @@ func baseName(s string) string {
 	return s
 }
 
+func stripCommentsAndPrompt(input string) string {
+	lines := strings.Split(strings.TrimSpace(input), "\n")
+	for len(lines) > 0 {
+		trimmed := strings.TrimSpace(lines[0])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			lines = lines[1:]
+			continue
+		}
+		break
+	}
+	src := strings.TrimSpace(strings.Join(lines, "\n"))
+	return rePromptLine.ReplaceAllString(src, "")
+}
+
 // Parse converts a cURL command (bash, zsh, Windows cmd, PowerShell/curl.exe) to a request.
 func Parse(input string) (*Result, error) {
-	src := strings.TrimSpace(input)
-	src = strings.TrimPrefix(src, "$ ")
+	src := stripCommentsAndPrompt(input)
 	mode := detectShell(src)
 	switch mode {
 	case shCmd:
@@ -622,6 +652,11 @@ func Parse(input string) (*Result, error) {
 				o.apply(f, nil)
 			}
 		default:
+			if b := strings.ToLower(baseName(a)); (b == "curl" || b == "curl.exe") && len(o.urls) > 0 && i+1 < len(t) {
+				o = &opts{}
+				o.warn("multiple curl commands detected, parsed the latest command")
+				continue
+			}
 			o.urls = append(o.urls, a)
 		}
 	}
@@ -729,16 +764,30 @@ func (o *opts) build() (*Result, error) {
 	if len(o.urls) == 0 {
 		return nil, errors.New("no URL found in the command")
 	}
-	if len(o.urls) > 1 {
-		o.warn("multiple URLs found, using the first one")
-	}
 	u := o.urls[0]
+	if len(o.urls) > 1 {
+		for _, cand := range o.urls {
+			if request.SchemeRe.MatchString(cand) {
+				u = cand
+				break
+			}
+		}
+		o.warn("multiple URLs found, using %s", u)
+	}
 	if !request.SchemeRe.MatchString(u) {
 		u = "http://" + u // curl's default scheme
 	}
 	pu, err := url.Parse(u)
 	if err != nil || pu.Host == "" {
-		return nil, fmt.Errorf("invalid URL: %s", o.urls[0])
+		return nil, fmt.Errorf("invalid URL: %s", u)
+	}
+	if len(o.urlQueries) > 0 {
+		extraQ := string(bytes.Join(o.urlQueries, []byte("&")))
+		if pu.RawQuery != "" {
+			pu.RawQuery += "&" + extraQ
+		} else {
+			pu.RawQuery = extraQ
+		}
 	}
 
 	headers := append([][2]string(nil), o.headers...)

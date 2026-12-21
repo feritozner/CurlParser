@@ -25,17 +25,18 @@ var rawHTTPMethodRe = regexp.MustCompile(`^(?i)(GET|POST|PUT|DELETE|PATCH|HEAD|O
 
 // Saved is a request in the sidebar list.
 type Saved struct {
-	ID       string `json:"id"`
-	Method   string `json:"method"`
-	Target   string `json:"target"`
-	Path     string `json:"path"`
-	Domain   string `json:"domain"`
-	Raw      string `json:"raw"`
-	RawB64   string `json:"raw_b64,omitempty"`
-	Insecure bool   `json:"insecure"`
-	Follow   bool   `json:"follow"`
-	Timeout  int    `json:"timeout"`
-	At       int64  `json:"at"`
+	ID         string `json:"id"`
+	Method     string `json:"method"`
+	Target     string `json:"target"`
+	Path       string `json:"path"`
+	Domain     string `json:"domain"`
+	Raw        string `json:"raw"`
+	RawB64     string `json:"raw_b64,omitempty"`
+	ExactBytes bool   `json:"exact_bytes,omitempty"`
+	Insecure   bool   `json:"insecure"`
+	Follow     bool   `json:"follow"`
+	Timeout    int    `json:"timeout"`
+	At         int64  `json:"at"`
 }
 
 // sendIn is the editor state sent by the UI (send, save and copy-as-cURL).
@@ -56,6 +57,7 @@ type Server struct {
 	static fs.FS
 
 	mu    sync.Mutex
+	seq   int64
 	saved []Saved
 }
 
@@ -75,6 +77,7 @@ func (s *Server) Handler() http.Handler {
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
 }
@@ -155,10 +158,12 @@ func normalize(sv *Saved) error {
 }
 
 func (s *Server) add(sv *Saved) {
-	sv.ID = strconv.FormatInt(time.Now().UnixNano(), 36)
-	sv.At = time.Now().UnixMilli()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.seq++
+	now := time.Now()
+	sv.ID = strconv.FormatInt(now.UnixNano(), 36) + "-" + strconv.FormatInt(s.seq, 36)
+	sv.At = now.UnixMilli()
 	s.saved = append([]Saved{*sv}, s.saved...)
 	if len(s.saved) > maxSaved {
 		s.saved = s.saved[:maxSaved]
