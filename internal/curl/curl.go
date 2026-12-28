@@ -1,5 +1,5 @@
 // Package curl converts cURL commands (bash/zsh, Windows cmd, PowerShell/curl.exe)
-// into a Burp-style request, preserving binary payloads and reading local upload files.
+// into a raw HTTP request, preserving binary payloads and reading local upload files.
 package curl
 
 import (
@@ -315,7 +315,7 @@ func detectShell(s string) int {
 	case reBTNL.MatchString(s) || strings.HasPrefix(strings.ToLower(s), "curl.exe"):
 		return shPowerShell // backtick line breaks / curl.exe
 	}
-	return shPosix // bash, zsh, Chrome/Firefox/Burp "Copy as cURL"
+	return shPosix // bash, zsh, Chrome/Firefox/DevTools "Copy as cURL"
 }
 
 /* ---------------- file & form helpers ---------------- */

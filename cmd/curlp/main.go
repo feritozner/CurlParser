@@ -1,4 +1,4 @@
-// Command curlp is a small HTTP request workbench in the spirit of Burp Repeater.
+// Command curlp is a small HTTP request workbench.
 //
 //	go run ./cmd/curlp            (or: go run cmd/curlp/main.go)
 //	go build -o bin/curlp ./cmd/curlp

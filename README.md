@@ -1,6 +1,6 @@
 # curlp
 
-A small HTTP request workbench in the spirit of Burp Repeater. Paste any cURL command, edit the raw request, replay it as often as you like and read the response in colour. Standard library only, single binary, UI embedded.
+A small HTTP request workbench. Paste any cURL command, edit the raw request, replay it as often as you like and read the response in colour. Standard library only, single binary, UI embedded.
 
 ![alt text](assets/Screenshot_1.png)
 
@@ -25,7 +25,7 @@ Flags: `-port 9002` (always bound to 127.0.0.1), `-no-open` (do not open the bro
 3. **Ctrl+Enter** sends, from anywhere. Press it again and again: every press fires a new request and gets its own entry in the response history (◀ ▶ walk through requests and responses).
 4. **Save** updates the selected request (or creates one). **Copy cURL** turns the current request back into a command.
 
-Supported commands: bash/zsh (Chrome, Firefox, Burp "Copy as cURL"), Windows cmd (`^` escapes) and PowerShell (`curl.exe`, backticks). Options: `-X -H -d/--data* --data-urlencode --json -F -u --oauth2-bearer -b -A -e -G -I -k -L -m --url`, short-flag clusters such as `-sSLk`, attached values such as `-XPOST`. Options that cannot be replayed (`-x`, `--cert`, `@file` references…) produce a warning instead of being dropped silently.
+Supported commands: bash/zsh (Chrome, Firefox, DevTools "Copy as cURL"), Windows cmd (`^` escapes) and PowerShell (`curl.exe`, backticks). Options: `-X -H -d/--data* --data-urlencode --json -F -u --oauth2-bearer -b -A -e -G -I -k -L -m --url`, short-flag clusters such as `-sSLk`, attached values such as `-XPOST`. Options that cannot be replayed (`-x`, `--cert`, `@file` references…) produce a warning instead of being dropped silently.
 
 ## Layout
 

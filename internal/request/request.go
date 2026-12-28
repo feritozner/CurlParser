@@ -1,5 +1,5 @@
 // Package request parses, renders and converts raw HTTP/1.1 request text and bytes,
-// the format Burp Repeater shows ("GET /path HTTP/1.1", headers, blank line, body).
+// in standard wire format ("GET /path HTTP/1.1", headers, blank line, body).
 package request
 
 import (

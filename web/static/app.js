@@ -7,7 +7,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
  * Pure UTF-8 text requests use native UTF-8 so Unicode (e.g. Turkish ğüşiöç) works naturally.
  * Binary requests (file uploads: PNG/JPEG/PDF/ZIP, NUL bytes, hex edits) use a 256-entry
  * 1-to-1 reversible BMP mapping immune to HTML <textarea> CRLF/control normalization,
- * displaying the full binary body inline (‰PNG, ÿØÿà, ␀, ␍) just like Burp Repeater.
+ * displaying the full binary body inline (‰PNG, ÿØÿà, ␀, ␍) without corruption.
  */
 const utf8Enc = new TextEncoder();
 const utf8DecFatal = new TextDecoder('utf-8', { fatal: true });
